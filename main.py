@@ -279,8 +279,10 @@ def edit_telegram(msg_id: int, text: str):
                            "parse_mode": "HTML", "link_preview_options": {"is_disabled": True}})
 
 # ---------- Антиспам: публікуємо лише важливе ----------
-MIN_SCORE = int(os.getenv("MIN_SCORE", "3"))                  # поріг важливості
+MIN_SCORE = int(os.getenv("MIN_SCORE", "4"))                  # поріг важливості
 MAX_POSTS_PER_RUN = int(os.getenv("MAX_POSTS_PER_RUN", "3"))  # максимум нових постів за один /run
+MAX_POSTS_PER_DAY = int(os.getenv("MAX_POSTS_PER_DAY", "14")) # ковзний ліміт за останні 24 год; 0 = без ліміту
+posted_ts = []                                                # час останніх публікацій (для денного ліміту)
 MAX_AGE_HOURS = float(os.getenv("MAX_AGE_HOURS", "3"))        # старші новини ігноруються (і дублі після рестарту)
 BLOCKED_SOURCES = {s.strip().lower() for s in
                    os.getenv("BLOCKED_SOURCES", "Motley Fool,Zacks,InvestorPlace,24/7 Wall St.,GuruFocus").split(",")}
@@ -360,6 +362,10 @@ def fetch_and_post(limit_per_feed: int = 20) -> dict:
         fresh.append(c)
     fresh.sort(key=lambda c: (-c["score"], c["age"]))
 
+    now = time.time()
+    posted_ts[:] = [t0 for t0 in posted_ts if now - t0 < 86400]
+    budget = (MAX_POSTS_PER_DAY - len(posted_ts)) if MAX_POSTS_PER_DAY > 0 else 10**6
+
     for c in fresh:
         try:
             ws = words(c["title"])
@@ -371,7 +377,7 @@ def fetch_and_post(limit_per_feed: int = 20) -> dict:
                                                          orig["mood"], orig.get("snippet", "")))
                 seen.add(c["key"]); confirmed += 1; time.sleep(1)
                 continue
-            if posted >= MAX_POSTS_PER_RUN:
+            if posted >= MAX_POSTS_PER_RUN or posted >= budget:
                 continue                                # лишаємо на наступний /run, поки свіже
             ua = translate_uk(c["title"])
             if ua is None:
@@ -387,7 +393,7 @@ def fetch_and_post(limit_per_feed: int = 20) -> dict:
                                               snippet=snip))
             recent.append({"msg_id": msg_id, "mood": m, "snippet": snip, "ts": time.time(), "words": ws, "ticker": c["ticker"],
                            "src": c["src"], "link": c["link"], "ua": ua, "tags": tags, "confirmed": []})
-            seen.add(c["key"]); posted += 1; time.sleep(1)
+            seen.add(c["key"]); posted += 1; posted_ts.append(time.time()); time.sleep(1)
         except Exception as ex:
             log("post fail:", ex)
     log(f"posted {posted}, confirmed {confirmed}, filtered {filtered}, skipped (no translation) {skipped}")
@@ -413,6 +419,8 @@ def preview(limit: int = 20):
                      "post": build_post(c["title"], c["ticker"], c["src"], c["link"],
                                         hashtags(c["title"], c["ticker"]))})
     return {"min_score": MIN_SCORE, "max_posts_per_run": MAX_POSTS_PER_RUN,
+            "max_posts_per_day": MAX_POSTS_PER_DAY,
+            "posted_last_24h": len([t0 for t0 in posted_ts if time.time() - t0 < 86400]),
             "max_age_hours": MAX_AGE_HOURS, "items": rows}
 
 @app.api_route("/run", methods=["GET", "HEAD"])
