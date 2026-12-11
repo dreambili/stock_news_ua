@@ -13,6 +13,14 @@ POST_UNTRANSLATED = os.getenv("POST_UNTRANSLATED", "0") == "1"
 RSS_URLS = [
     "https://finance.yahoo.com/rss/headline?s=%5EGSPC",  # S&P 500
     "https://finance.yahoo.com/rss/headline?s=%5EIXIC",  # Nasdaq
+    # новини по окремих компаніях (Yahoo віддає кілька тікерів в одній стрічці)
+    "https://finance.yahoo.com/rss/headline?s=NVDA,AAPL,MSFT,TSLA,AMZN,META,GOOGL",
+    "https://finance.yahoo.com/rss/headline?s=AMD,AVGO,TSM,MU,INTC,SMCI,ARM",
+    "https://finance.yahoo.com/rss/headline?s=JPM,GS,BAC,V,NFLX,PLTR,COIN,LLY",
+    # загальноринкові стрічки інших видань
+    "https://www.cnbc.com/id/100003114/device/rss/rss.html",          # CNBC Top News
+    "https://feeds.content.dowjones.io/public/rss/mw_topstories",     # MarketWatch Top Stories
+    "https://feeds.content.dowjones.io/public/rss/RSSMarketsMain",    # WSJ Markets
 ]
 
 UA = {"User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
@@ -285,7 +293,12 @@ HOT = re.compile(r"\b(surge[sd]?|soar(s|ed)?|plunge[sd]?|tumble[sd]?|crash(es|ed
                  r"fda|approv(al|es|ed)|recall|bankrupt(cy)?|default|"
                  r"upgrade[sd]?|downgrade[sd]?|price target|split|buyback|dividend cut|"
                  r"fed|powell|rate (cut|hike)|cpi|inflation|jobs report|payrolls|gdp|recession|"
-                 r"halt(ed)?|breaking|exclusive)\b", re.I)
+                 r"halt(ed)?|breaking|exclusive|"
+                 r"sell-?off|rout|worst|hike[sd]?|correction|rall(y|ies|ied)|jump(s|ed)|"
+                 r"slump(s|ed)?|slide[sd]?|drop(s|ped)|fall(s|ing)?|fell|rise[sd]?|gain(s|ed)?)\b", re.I)
+# загальноринкові заголовки (індекси, ФРС, нафта…) без тікера — теж важливі
+MARKET = re.compile(r"\b(s&p( 500)?|dow( jones)?|nasdaq|wall street|stock market|treasur(y|ies)|"
+                    r"yields?|oil|crude|opec|gold|bitcoin|fed|powell|tariffs?)\b", re.I)
 JUNK = re.compile(r"(\?|\bstocks? to (buy|watch|own)\b|\bshould you\b|\bhere'?s (why|what|how)\b|"
                   r"\bis it (time|too late)\b|\bbest\b|\btop \d+\b|^\d+ |\bmillionaire\b|\bprediction\b|"
                   r"\bcould\b|\bmight\b|\bwhat to (know|expect|watch)\b|\bmorning brief\b|\bpodcast\b|"
@@ -300,6 +313,7 @@ def score(title_en: str, ticker, src: str) -> int:
         return -99
     s = 0
     if ticker: s += 2
+    elif MARKET.search(title_en): s += 2
     s += 2 * min(len(HOT.findall(title_en)), 2)
     if PCT.search(title_en): s += 1
     if JUNK.search(title_en): s -= 4
@@ -309,11 +323,24 @@ def age_hours(entry):
     t = entry.get("published_parsed") or entry.get("updated_parsed")
     return (time.time() - time.mktime(t) + time.timezone) / 3600 if t else 0.0
 
+def fetch_feed(url: str):
+    """Одна стрічка з таймаутом; збій однієї не ламає решту."""
+    try:
+        r = requests.get(url, headers=UA, timeout=12)
+        r.raise_for_status()
+        return feedparser.parse(r.content).entries
+    except Exception as ex:
+        log("feed fail:", url[:70], f"{type(ex).__name__}: {ex}"[:150])
+        try:
+            return feedparser.parse(url).entries
+        except Exception:
+            return []
+
 def candidates(limit_per_feed: int):
     """Усі нові новини зі всіх стрічок з оцінкою, без дублів посилань."""
     out, links = [], set()
     for rss in RSS_URLS:
-        for e in feedparser.parse(rss).entries[:limit_per_feed]:
+        for e in fetch_feed(rss)[:limit_per_feed]:
             title, link = (e.get("title") or "").strip(), (e.get("link") or "").strip()
             if not title or not link or link in links: continue
             links.add(link)
